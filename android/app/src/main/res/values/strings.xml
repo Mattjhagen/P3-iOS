@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">P3 Lending and Investing</string>
+    <string name="title_activity_main">P3 Lending and Investing</string>
+    <string name="package_name">com.p3lending.com</string>
+    <string name="custom_url_scheme">com.p3lending.com</string>
+</resources>
