@@ -1,5 +1,6 @@
 import { frontendEnv } from './env';
 import { RuntimeConfigService } from './runtimeConfigService';
+import { supabase } from '../supabaseClient';
 
 const trimTrailingSlash = (value: string) => value.replace(/\/+$/, '');
 const normalizeBackendBaseUrl = (value: string) =>
@@ -10,6 +11,15 @@ const getBackendBaseUrl = () =>
   normalizeBackendBaseUrl(
     RuntimeConfigService.getEffectiveValue('BACKEND_URL', frontendEnv.VITE_BACKEND_URL)
   );
+
+const getAuthToken = async (): Promise<string | null> => {
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+};
 const getHostedDonationUrl = () =>
   RuntimeConfigService.getEffectiveValue(
     'STRIPE_DONATE_URL',
@@ -109,6 +119,28 @@ interface DepositCheckoutApiResponse {
   error?: string;
 }
 
+export interface CreatePaymentIntentResult {
+  clientSecret: string;
+  paymentIntentId: string;
+}
+
+export interface ConfirmPaymentResult {
+  balanceUsd: number;
+  alreadyProcessed: boolean;
+}
+
+interface CreatePaymentIntentApiResponse {
+  success: boolean;
+  data?: CreatePaymentIntentResult;
+  error?: string;
+}
+
+interface ConfirmPaymentApiResponse {
+  success: boolean;
+  data?: ConfirmPaymentResult;
+  error?: string;
+}
+
 interface ServiceCatalogApiResponse {
   success: boolean;
   data?: {
@@ -189,6 +221,45 @@ export const PaymentService = {
     }
 
     return responseBody.data;
+  },
+
+  createPaymentIntent: async (
+    amountCents: number,
+    currency: string = 'usd'
+  ): Promise<CreatePaymentIntentResult> => {
+    const token = await getAuthToken();
+    if (!token) throw new Error('Please sign in to add funds.');
+    const response = await fetch(`${getBackendBaseUrl()}/api/payments/create-intent`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ amountCents, currency: currency.toLowerCase() }),
+    });
+    const body = (await response.json()) as CreatePaymentIntentApiResponse;
+    if (!response.ok || !body?.success || !body.data?.clientSecret) {
+      throw new Error(body?.error || 'Failed to create payment intent.');
+    }
+    return body.data;
+  },
+
+  confirmPayment: async (paymentIntentId: string): Promise<ConfirmPaymentResult> => {
+    const token = await getAuthToken();
+    if (!token) throw new Error('Please sign in to confirm payment.');
+    const response = await fetch(`${getBackendBaseUrl()}/api/payments/confirm`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ paymentIntentId }),
+    });
+    const body = (await response.json()) as ConfirmPaymentApiResponse;
+    if (!response.ok || !body?.success || !body.data) {
+      throw new Error(body?.error || 'Failed to confirm payment.');
+    }
+    return body.data;
   },
 
   createDepositCheckoutSession: async (

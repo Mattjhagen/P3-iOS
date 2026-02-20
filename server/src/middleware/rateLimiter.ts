@@ -21,3 +21,4 @@ export const createRateLimiter = (maxRequests: number = 100, windowMinutes: numb
 export const authLimiter = createRateLimiter(5, 15); // Strict for auth
 export const publicApiLimiter = createRateLimiter(200, 15); // Standard for public APIs
 export const sensitiveApiLimiter = createRateLimiter(50, 15); // For data lookups (UUID enumeration prevention)
+export const marketQuotesLimiter = createRateLimiter(60, 1); // 60 req per minute for /api/market/quotes

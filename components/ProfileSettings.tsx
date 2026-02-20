@@ -10,15 +10,18 @@ import {
   OAuthLinkProvider,
   SupportedIdentityProvider,
 } from '../services/identityLinkingService';
+import { ConnectService, ConnectStatus } from '../services/connectService';
 
 interface Props {
   user: UserProfile;
   onSave: (updatedUser: UserProfile) => void;
   onDeposit: (amount: number) => Promise<void>;
   onWithdraw: (amount: number, method: 'STRIPE' | 'BTC', destination: string) => Promise<void>;
+  onRefreshBalance?: () => Promise<void>;
+  onOpenCryptoDeposit?: () => void;
 }
 
-export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWithdraw }) => {
+export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWithdraw, onRefreshBalance, onOpenCryptoDeposit }) => {
   const [formData, setFormData] = useState(user);
   const [isSaving, setIsSaving] = useState(false);
   const [depositAmount, setDepositAmount] = useState(100);
@@ -29,6 +32,9 @@ export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWi
   const [withdrawDestination, setWithdrawDestination] = useState('');
   const [isWithdrawing, setIsWithdrawing] = useState(false);
   const [withdrawError, setWithdrawError] = useState('');
+  const [connectStatus, setConnectStatus] = useState<ConnectStatus | null>(null);
+  const [connectLoading, setConnectLoading] = useState(false);
+  const [isOnboardingLink, setIsOnboardingLink] = useState(false);
   const [isLinkingBank, setIsLinkingBank] = useState(false);
   const [bankLinkStatus, setBankLinkStatus] = useState('');
   const [linkedProviders, setLinkedProviders] = useState<SupportedIdentityProvider[]>([]);
@@ -135,6 +141,28 @@ export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWi
 
   useEffect(() => {
     let cancelled = false;
+    if (withdrawMethod !== 'STRIPE') {
+      setConnectStatus(null);
+      return;
+    }
+    setConnectLoading(true);
+    ConnectService.getStatus()
+      .then((status) => {
+        if (!cancelled) setConnectStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) setConnectStatus(null);
+      })
+      .finally(() => {
+        if (!cancelled) setConnectLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [withdrawMethod]);
+
+  useEffect(() => {
+    let cancelled = false;
 
     const resumePlaidOAuthIfNeeded = async () => {
       if (!PlaidLinkService.hasPendingOAuthRedirect()) return;
@@ -222,8 +250,48 @@ export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWi
     }
   };
 
+  const handleStripeConnectOnboard = async () => {
+    setWithdrawError('');
+    setIsOnboardingLink(true);
+    try {
+      const { url } = await ConnectService.createAccountLink();
+      window.location.assign(url);
+    } catch (error: any) {
+      setWithdrawError(error?.message || 'Could not start Stripe Connect setup.');
+    } finally {
+      setIsOnboardingLink(false);
+    }
+  };
+
+  const handleStripeCashOut = async () => {
+    setWithdrawError('');
+    const amount = Number(withdrawAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setWithdrawError('Enter a valid amount greater than $0.');
+      return;
+    }
+    setIsWithdrawing(true);
+    try {
+      const result = await ConnectService.createPayout(amount);
+      setWithdrawAmount(50);
+      setWithdrawError('');
+      if (onRefreshBalance) await onRefreshBalance();
+      alert(
+        `Payout submitted. Fee: $${result.feeUsd.toFixed(2)} • Payout: $${result.payoutAmountUsd.toFixed(2)} • New balance: $${result.balanceUsd.toFixed(2)}`
+      );
+    } catch (error: any) {
+      setWithdrawError(error?.message || 'Cash out could not be processed.');
+    } finally {
+      setIsWithdrawing(false);
+    }
+  };
+
   const handleWithdrawal = async () => {
     setWithdrawError('');
+    if (withdrawMethod === 'STRIPE' && connectStatus?.stripe_onboarded) {
+      await handleStripeCashOut();
+      return;
+    }
     const amount = Number(withdrawAmount);
 
     if (!Number.isFinite(amount) || amount <= 0) {
@@ -231,8 +299,17 @@ export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWi
       return;
     }
 
+    if (withdrawMethod === 'BTC' && !withdrawDestination.trim()) {
+      setWithdrawError('Enter a BTC destination address.');
+      return;
+    }
+    if (withdrawMethod === 'STRIPE' && !connectStatus?.stripe_onboarded) {
+      await handleStripeConnectOnboard();
+      return;
+    }
+
     if (!withdrawDestination.trim()) {
-      setWithdrawError(withdrawMethod === 'BTC' ? 'Enter a BTC destination address.' : 'Enter a Stripe connected account id.');
+      setWithdrawError(withdrawMethod === 'BTC' ? 'Enter a BTC destination address.' : 'Complete Stripe Connect first.');
       return;
     }
 
@@ -494,7 +571,14 @@ export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWi
              <h3 className="text-lg font-bold text-white">Wallet & Funds</h3>
              <span className="text-sm text-[#00e599] font-mono">Current Balance: ${formData.balance}</span>
            </div>
-           
+           {onOpenCryptoDeposit && (
+             <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+               <p className="text-sm text-zinc-400">Receive crypto to your own deposit address (QR + copy).</p>
+               <Button type="button" variant="outline" size="sm" onClick={onOpenCryptoDeposit}>
+                 Crypto Deposit (QR)
+               </Button>
+             </div>
+           )}
            <div className="bg-zinc-900/50 p-4 rounded-xl border border-zinc-800">
              <label className="block text-xs text-zinc-500 uppercase tracking-wider font-bold mb-2">
                Deposit Amount (USD)
@@ -526,48 +610,94 @@ export const ProfileSettings: React.FC<Props> = ({ user, onSave, onDeposit, onWi
 
            <div className="bg-zinc-900/50 p-4 rounded-xl border border-zinc-800">
              <label className="block text-xs text-zinc-500 uppercase tracking-wider font-bold mb-2">
-               Withdraw Funds
+               Cash Out / Withdraw
              </label>
-             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-               <input
-                 type="number"
-                 min={1}
-                 value={withdrawAmount}
-                 onChange={(e) => setWithdrawAmount(Number(e.target.value))}
-                 className="bg-black border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none transition-colors"
-                 placeholder="Amount (USD)"
-               />
-               <select
-                 value={withdrawMethod}
-                 onChange={(e) => setWithdrawMethod(e.target.value === 'BTC' ? 'BTC' : 'STRIPE')}
-                 className="bg-black border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none transition-colors"
-               >
-                 <option value="STRIPE">Stripe (Connected Acct)</option>
-                 <option value="BTC">BTC Wallet</option>
-               </select>
-               <input
-                 type="text"
-                 value={withdrawDestination}
-                 onChange={(e) => setWithdrawDestination(e.target.value)}
-                 className="bg-black border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none transition-colors"
-                 placeholder={withdrawMethod === 'BTC' ? 'BTC address (bc1...)' : 'acct_...'}
-               />
-             </div>
-             <div className="mt-3">
-               <Button
-                 type="button"
-                 variant="secondary"
-                 onClick={handleWithdrawal}
-                 isLoading={isWithdrawing}
-               >
-                 Withdraw
-               </Button>
-             </div>
+             <select
+               value={withdrawMethod}
+               onChange={(e) => setWithdrawMethod(e.target.value === 'BTC' ? 'BTC' : 'STRIPE')}
+               className="mb-3 w-full md:w-auto bg-black border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none transition-colors"
+             >
+               <option value="STRIPE">Stripe (Connect)</option>
+               <option value="BTC">BTC Wallet</option>
+             </select>
+             {withdrawMethod === 'STRIPE' && (
+               <>
+                 {connectLoading && (
+                   <p className="text-xs text-zinc-500 mb-2">Checking Stripe Connect…</p>
+                 )}
+                 {!connectLoading && !connectStatus?.stripe_onboarded && (
+                   <div className="space-y-2">
+                     <p className="text-xs text-zinc-400">
+                       Link your Stripe account to receive payouts. You’ll complete identity and banking on Stripe.
+                     </p>
+                     <Button
+                       type="button"
+                       variant="primary"
+                       onClick={handleStripeConnectOnboard}
+                       isLoading={isOnboardingLink}
+                     >
+                       Complete Stripe Connect
+                     </Button>
+                   </div>
+                 )}
+                 {!connectLoading && connectStatus?.stripe_onboarded && (
+                   <div className="flex flex-col sm:flex-row gap-3 items-start">
+                     <input
+                       type="number"
+                       min={1}
+                       value={withdrawAmount}
+                       onChange={(e) => setWithdrawAmount(Number(e.target.value))}
+                       className="flex-1 w-full sm:w-auto bg-black border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none"
+                       placeholder="Amount (USD)"
+                     />
+                     <Button
+                       type="button"
+                       variant="secondary"
+                       onClick={() => handleWithdrawal()}
+                       isLoading={isWithdrawing}
+                     >
+                       Cash Out
+                     </Button>
+                   </div>
+                 )}
+               </>
+             )}
+             {withdrawMethod === 'BTC' && (
+               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                 <input
+                   type="number"
+                   min={1}
+                   value={withdrawAmount}
+                   onChange={(e) => setWithdrawAmount(Number(e.target.value))}
+                   className="bg-black border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none"
+                   placeholder="Amount (USD)"
+                 />
+                 <input
+                   type="text"
+                   value={withdrawDestination}
+                   onChange={(e) => setWithdrawDestination(e.target.value)}
+                   className="bg-black border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none"
+                   placeholder="BTC address (bc1...)"
+                 />
+               </div>
+             )}
+             {withdrawMethod === 'BTC' && (
+               <div className="mt-3">
+                 <Button
+                   type="button"
+                   variant="secondary"
+                   onClick={handleWithdrawal}
+                   isLoading={isWithdrawing}
+                 >
+                   Withdraw
+                 </Button>
+               </div>
+             )}
              {withdrawError && (
                <p className="text-[11px] text-red-400 mt-2">{withdrawError}</p>
              )}
              <p className="text-[10px] text-zinc-500 mt-2">
-               Withdrawal fee: $3 + 3% of amount. BTC withdrawals execute only when BTC provider is configured. Stripe withdrawals require Stripe Connect payouts.
+               Fee: $3 + 3%. Stripe payouts go to your connected account. BTC requires provider configuration.
              </p>
            </div>
 

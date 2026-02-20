@@ -4,6 +4,7 @@ import { Button } from './Button';
 interface Props {
   onContinue: () => void;
   onViewPitchDeck: () => void;
+  showPitchDeckButton?: boolean;
 }
 
 const CONTACT_LINKS = [
@@ -31,7 +32,7 @@ const CONTACT_LINKS = [
 
 const CALENDLY_URL = 'https://calendly.com/admin-p3lending/new-meeting';
 
-export const DonationThankYouPage: React.FC<Props> = ({ onContinue, onViewPitchDeck }) => {
+export const DonationThankYouPage: React.FC<Props> = ({ onContinue, onViewPitchDeck, showPitchDeckButton = true }) => {
   return (
     <div className="relative min-h-[100dvh] overflow-hidden bg-[#050505] text-zinc-100">
       <div className="absolute inset-0 bg-grid-pattern opacity-20 pointer-events-none" />
@@ -86,9 +87,11 @@ export const DonationThankYouPage: React.FC<Props> = ({ onContinue, onViewPitchD
             >
               Schedule Investor Call
             </a>
-            <Button variant="secondary" size="sm" onClick={onViewPitchDeck}>
-              View Pitch Deck
-            </Button>
+            {showPitchDeckButton && (
+              <Button variant="secondary" size="sm" onClick={onViewPitchDeck}>
+                View Pitch Deck
+              </Button>
+            )}
             <Button variant="ghost" size="sm" onClick={onContinue}>
               Continue To Platform
             </Button>

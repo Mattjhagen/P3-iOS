@@ -87,5 +87,12 @@ export const config = {
         rpcUrl: validatedEnv.ETH_RPC_URL,
         contractAddress: validatedEnv.P3_PROTOCOL_ADDRESS,
     },
+    market: {
+        apiKey: validatedEnv.MARKET_DATA_API_KEY,
+    },
+    deposit: {
+        webhookSecret: validatedEnv.DEPOSIT_WEBHOOK_SECRET,
+        confirmationThreshold: validatedEnv.DEPOSIT_CONFIRMATION_THRESHOLD,
+    },
     isProd: validatedEnv.NODE_ENV === 'production',
 };

@@ -7,3 +7,11 @@ const config: CapacitorConfig = {
 };
 
 export default config;
+
+{
+  "ios": {
+    "handleApplicationNotifications": false,
+    "cordovaSwiftPackageManagerEnabled": false
+  },
+};
+export default config;

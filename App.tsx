@@ -1,25 +1,30 @@
-
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { UserProfile, LoanRequest, LoanOffer, LoanType, Charity, KYCTier, KYCStatus, WalletState, RiskReport, EmployeeProfile, Asset, PortfolioItem } from './types';
 import { UserProfileCard } from './components/UserProfileCard';
 import { Marketplace } from './components/Marketplace';
 import { MentorshipDashboard } from './components/MentorshipDashboard';
 import { ProfileSettings } from './components/ProfileSettings';
+import { DepositScreen } from './components/DepositScreen';
 import { Button } from './components/Button';
 import { Logo } from './components/Logo';
 import { analyzeReputation, analyzeRiskProfile } from './services/geminiService';
 import { shortenAddress } from './services/walletService';
 import { PersistenceService } from './services/persistence';
+import { ensureProfile, devLog } from './services/profileService';
 import { supabase } from './supabaseClient';
 import { SecurityService } from './services/security';
 import { ContractService } from './services/contractService'; // Import ContractService
 import { KYCVerificationModal } from './components/KYCVerificationModal';
 import { WalletConnectModal } from './components/WalletConnectModal';
+import { MyWalletQRPanel } from './components/MyWalletQRPanel';
 import { RiskDashboard } from './components/RiskDashboard';
 import { SnowEffect } from './components/SnowEffect';
 import { NewsTicker } from './components/NewsTicker';
+import { MarketTicker } from './components/MarketTicker';
+import { NewsWidget } from './components/NewsWidget';
 import { LenderDashboard } from './components/LenderDashboard';
 import { LegalModal, LegalDocType } from './components/LegalModal';
+import { AddFundsModal } from './components/AddFundsModal';
 import { LandingPage } from './components/LandingPage';
 import { ReferralModal } from './components/ReferralModal';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -33,12 +38,34 @@ import { DonationThankYouPage } from './components/DonationThankYouPage';
 import { StatusPage } from './components/StatusPage';
 import { AuthInvitePage } from './components/AuthInvitePage';
 import { AuthCallbackPage } from './components/AuthCallbackPage';
+import { AppLockGate } from './components/AppLockGate';
+import { OnboardingTutorial } from './components/OnboardingTutorial';
+import { AppScreen, AppHeader } from './ui';
+import { useIsMobile } from './navigation/useIsMobile';
+import { MobileTabs, type MobileTabView } from './navigation/MobileTabs';
+import { PullToRefresh } from './navigation/PullToRefresh';
 import { AnalyticsService } from './services/analyticsService';
+import {
+  hasCompletedOnboarding,
+  markOnboardingComplete,
+} from './services/onboarding';
+import {
+  getLockState,
+  getLastUnlockAt,
+  shouldLockNow,
+  setLastUnlockAt,
+  forgetPinAndLockState,
+  isNativePlatform,
+} from './services/appLock';
 import { PaymentService } from './services/paymentService';
+import { frontendEnv } from './services/env';
 import { TradingService as TradingApiService } from './services/tradingService';
 import { ComplianceFeatureKey, ComplianceService } from './services/complianceService';
+import { ComplianceBanner } from './components/ComplianceBanner';
 import { BrowserProvider } from 'ethers';
 import { FeatureFlagService } from './services/featureFlagService';
+import { triggerLight, triggerMedium } from './native/haptics';
+import { useWalletContext } from './wallet/WalletContext';
 
 type AppView = 'borrow' | 'lend' | 'trade' | 'mentorship' | 'profile' | 'knowledge_base';
 
@@ -57,6 +84,7 @@ const MOCK_CHARITIES: Charity[] = [
   { id: 'c3', name: 'MediCare', mission: 'Medical Supplies', totalRaised: 2100, color: 'bg-red-500' },
 ];
 
+const ENABLE_PITCH_DECK = false;
 const FIRST_VISIT_PITCH_DECK_KEY = 'p3_has_seen_pitch_deck';
 const QUICK_SWITCH_SOURCE_EMAIL = 'mattjhagen@ymail.com';
 const QUICK_SWITCH_TARGET_ADMIN_EMAIL = 'admin@p3lending.space';
@@ -95,7 +123,15 @@ const App: React.FC = () => {
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState('');
-  
+  const [profileLoadError, setProfileLoadError] = useState<string | null>(null);
+  const [isProfileRetrying, setIsProfileRetrying] = useState(false);
+
+  const [appLockShowGate, setAppLockShowGate] = useState(false);
+  const [appLockReady, setAppLockReady] = useState(false);
+  const LOCK_TIMEOUT_MINUTES = 0;
+
+  const [onboardingReady, setOnboardingReady] = useState<boolean | null>(null);
+
   const [charities, setCharities] = useState<Charity[]>(MOCK_CHARITIES);
   const [activeView, setActiveView] = useState<AppView>('borrow');
   const [isUserNavOpen, setIsUserNavOpen] = useState(false);
@@ -120,18 +156,29 @@ const App: React.FC = () => {
   // New: Pitch Deck State
   const [showPitchDeck, setShowPitchDeck] = useState(false);
   const [showDonationThankYou, setShowDonationThankYou] = useState(false);
+  const [showAddFundsModal, setShowAddFundsModal] = useState(false);
+  const [addFundsInitialAmount, setAddFundsInitialAmount] = useState(100);
+  const [showDepositScreen, setShowDepositScreen] = useState(false);
   
   const [riskReport, setRiskReport] = useState<RiskReport | null>(null);
   const [isRiskLoading, setIsRiskLoading] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
 
-  const [wallet, setWallet] = useState<WalletState>({
+  const isMobile = useIsMobile();
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+
+  const [legacyWallet, setLegacyWallet] = useState<WalletState>({
     isConnected: false,
     address: null,
     provider: null,
     chainId: null,
     balance: '0'
   });
+  const walletContext = useWalletContext();
+  const wallet = walletContext?.wallet ?? legacyWallet;
+  const openConnectModal = walletContext
+    ? () => walletContext.openConnectModal()
+    : () => setShowWalletModal(true);
 
   const [loanAmount, setLoanAmount] = useState(1000);
   const [loanPurpose, setLoanPurpose] = useState('');
@@ -158,53 +205,70 @@ const App: React.FC = () => {
   };
 
   const handleLogin = async (authUser: any) => {
-    console.log('Logged in with Supabase:', authUser);
-    setIsVerifyingEmail(false); 
+    devLog('auth', 'handleLogin start', authUser?.id);
+    setIsVerifyingEmail(false);
     setIsAuthenticated(true);
     setShowLanding(false);
     setIsQuickAdminSession(false);
-    
+    setProfileLoadError(null);
+
     const email = authUser.email || '';
 
-    // Check for Admin (using async DB call)
+    // Check for Admin (with timeout so we don't hang)
+    const ADMIN_CHECK_TIMEOUT_MS = 10_000;
     try {
       if (email.endsWith('@p3lending.space')) {
-         const employees = await PersistenceService.getEmployees();
-         const matchedEmp = employees.find(e => e.email.toLowerCase() === email.toLowerCase());
-         
-         if (matchedEmp && matchedEmp.isActive) {
-            setPendingAdminEmail(email);
-            setShowAdminLogin(true);
-            return;
-         }
+        const employeesPromise = PersistenceService.getEmployees();
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Admin check timed out')), ADMIN_CHECK_TIMEOUT_MS)
+        );
+        const employees = await Promise.race([employeesPromise, timeoutPromise]);
+        const matchedEmp = employees.find((e: any) => e.email?.toLowerCase() === email.toLowerCase());
+        if (matchedEmp && matchedEmp.isActive) {
+          setPendingAdminEmail(email);
+          setShowAdminLogin(true);
+          return;
+        }
       }
-    } catch (e) { console.error("Admin check failed", e); }
-    
+    } catch (e) {
+      devLog('auth', 'Admin check failed', e);
+    }
+
     const pendingRef = localStorage.getItem('p3_pending_ref');
-    let p3User: UserProfile;
-    try {
-      p3User = await PersistenceService.loadUser(authUser, pendingRef);
-    } catch (loadError: any) {
-      console.error('User profile load failed', loadError);
-      setAuthError(
-        String(
-          loadError?.message ||
-            'Unable to load your account. Please sign in with the account that completed KYC.'
-        )
-      );
-      clearAuthState(false);
-      await supabase.auth.signOut();
+    const { profile: p3User, error: profileError } = await ensureProfile(authUser, {
+      pendingReferralCode: pendingRef,
+    });
+
+    if (profileError) {
+      setProfileLoadError(profileError);
+      const isVerifiedAccountGuard =
+        /verified_account|email_already_bound|kyc-verified/i.test(profileError);
+      if (isVerifiedAccountGuard) {
+        setAuthError(profileError);
+        clearAuthState(false);
+        await supabase.auth.signOut();
+      }
       return;
     }
-    setUser(p3User);
-    await AnalyticsService.identifyAuthenticatedUser({ userId: p3User.id, email });
-    
-    localStorage.removeItem('p3_pending_ref');
-    
-    // Initial Load of Data
-    await refreshGlobalData();
 
-    if (p3User.riskAnalysis?.includes("unavailable") || p3User.reputationScore === 50) {
+    if (!p3User) {
+      setProfileLoadError('Failed to load profile');
+      return;
+    }
+
+    setUser(p3User);
+    setProfileLoadError(null);
+    await AnalyticsService.identifyAuthenticatedUser({ userId: p3User.id, email });
+
+    localStorage.removeItem('p3_pending_ref');
+
+    try {
+      await refreshGlobalData();
+    } catch (e) {
+      devLog('auth', 'refreshGlobalData failed', e);
+    }
+
+    if (p3User.riskAnalysis?.includes('unavailable') || p3User.reputationScore === 50) {
       setIsAnalyzing(true);
       analyzeReputation(p3User)
         .then((result) => {
@@ -224,6 +288,23 @@ const App: React.FC = () => {
     }
   };
 
+  const handleProfileLoadRetry = async () => {
+    setProfileLoadError(null);
+    setIsProfileRetrying(true);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.user) {
+        setProfileLoadError('No session. Please sign in again.');
+        return;
+      }
+      await handleLogin(session.user);
+    } finally {
+      setIsProfileRetrying(false);
+    }
+  };
+
   const clearAuthState = (recordLogoutEvent = false) => {
     setIsAuthenticated(false);
     setShowLanding(true);
@@ -234,6 +315,11 @@ const App: React.FC = () => {
     setMyOffers([]);
     setShowAdminLogin(false);
     setPendingAdminEmail('');
+    setProfileLoadError(null);
+    setIsProfileRetrying(false);
+    setAppLockShowGate(false);
+    setAppLockReady(false);
+    setOnboardingReady(null);
     if (recordLogoutEvent) {
       AnalyticsService.recordLogout();
     }
@@ -243,9 +329,11 @@ const App: React.FC = () => {
   useEffect(() => {
     const initApp = async () => {
       setAppReady(true);
+      devLog('auth', 'session retrieval start');
       const {
         data: { session },
       } = await supabase.auth.getSession();
+      devLog('auth', 'session retrieval end', session?.user?.id ?? 'none');
       if (session?.user) {
         await Promise.all([
           handleLogin(session.user),
@@ -256,6 +344,7 @@ const App: React.FC = () => {
       }
     };
     initApp().catch((error) => {
+      devLog('auth', 'init failed', error);
       console.error('Supabase auth init failed', error);
     });
 
@@ -341,11 +430,11 @@ const App: React.FC = () => {
       if (refCode) inviteParams.set('ref', refCode);
       window.location.replace(`/auth/invite${inviteParams.toString() ? `?${inviteParams.toString()}` : ''}`);
       return;
-    } else if (deckMode === 'true') {
+    } else if (ENABLE_PITCH_DECK && deckMode === 'true') {
       setShowPitchDeck(true);
       localStorage.setItem(FIRST_VISIT_PITCH_DECK_KEY, 'true');
       params.delete('deck');
-    } else if (!hasSeenPitchDeck) {
+    } else if (ENABLE_PITCH_DECK && !hasSeenPitchDeck) {
       // First-time visitors are shown the investor deck before entering the app.
       setShowPitchDeck(true);
       localStorage.setItem(FIRST_VISIT_PITCH_DECK_KEY, 'true');
@@ -388,6 +477,105 @@ const App: React.FC = () => {
   useEffect(() => {
     setIsUserNavOpen(false);
   }, [activeView]);
+
+  // Profile load timeout: after 15s show error + Retry so user isn't stuck on spinner
+  useEffect(() => {
+    if (!isAuthenticated || user || adminUser || profileLoadError) return;
+    const t = setTimeout(() => {
+      setProfileLoadError('Loading is taking longer than usual. Please try again.');
+    }, 15000);
+    return () => clearTimeout(t);
+  }, [isAuthenticated, user, adminUser, profileLoadError]);
+
+  // App lock: after profile is loaded, check if we must show PIN setup or unlock
+  useEffect(() => {
+    if (!user && !adminUser) {
+      setAppLockReady(false);
+      setAppLockShowGate(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const state = await getLockState();
+      if (cancelled) return;
+      setAppLockReady(true);
+      if (!state.enabled) {
+        setAppLockShowGate(true);
+        return;
+      }
+      const lastUnlock = await getLastUnlockAt();
+      if (cancelled) return;
+      if (shouldLockNow(lastUnlock, LOCK_TIMEOUT_MINUTES)) {
+        setAppLockShowGate(true);
+      } else {
+        setAppLockShowGate(false);
+        setLastUnlockAt();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, adminUser?.id]);
+
+  const handleAppLockUnlock = useCallback(() => {
+    setAppLockShowGate(false);
+    setLastUnlockAt();
+  }, []);
+
+  const currentUserId = user?.id ?? adminUser?.id;
+  const pastLockGate = (user || adminUser) && !appLockShowGate;
+
+  useEffect(() => {
+    if (!pastLockGate || currentUserId == null || onboardingReady !== null) return;
+    let cancelled = false;
+    hasCompletedOnboarding(currentUserId).then((done) => {
+      if (!cancelled) setOnboardingReady(done);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [pastLockGate, currentUserId, onboardingReady]);
+
+  const handleAppLockForgotPin = useCallback(async () => {
+    await forgetPinAndLockState();
+    clearAuthState(true);
+    await supabase.auth.signOut();
+  }, []);
+
+  const handleOnboardingComplete = useCallback(async () => {
+    if (currentUserId) {
+      await markOnboardingComplete(currentUserId);
+      setOnboardingReady(true);
+    }
+  }, [currentUserId]);
+
+  // Status bar style (native only)
+  useEffect(() => {
+    if (!isNativePlatform()) return;
+    import('@capacitor/status-bar').then(({ StatusBar }) => {
+      StatusBar.setStyle({ style: 'DARK' }).catch(() => {});
+      StatusBar.setBackgroundColor({ color: '#050505' }).catch(() => {});
+    });
+  }, []);
+
+  // Auto-lock when app goes to background (native only)
+  useEffect(() => {
+    if (!isNativePlatform()) return () => {};
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    import('@capacitor/app').then(({ App }) => {
+      return App.addListener('appStateChange', async (state: { isActive: boolean }) => {
+        if (!state.isActive) {
+          const lockState = await getLockState();
+          if (lockState.enabled) setAppLockShowGate(true);
+        }
+      });
+    }).then((h) => {
+      listenerHandle = h;
+    });
+    return () => {
+      listenerHandle?.remove?.();
+    };
+  }, []);
 
   const handleLogout = async () => {
     clearAuthState(true);
@@ -541,15 +729,16 @@ const App: React.FC = () => {
     if (window.location.pathname.toLowerCase() === '/thanks') {
       window.history.replaceState({}, document.title, '/');
     }
-    setShowPitchDeck(true);
+    if (ENABLE_PITCH_DECK) setShowPitchDeck(true);
   };
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
     if (isFinanciallyRestricted(user)) { alert(DEFAULT_RESTRICTION_MESSAGE); return; }
-    if (!wallet.isConnected) { alert("Please connect your wallet first."); setShowWalletModal(true); return; }
+    if (!wallet.isConnected) { alert("Please connect your wallet first."); openConnectModal(); return; }
     if (loanAmount > user.kycLimit) { alert(`Loan amount exceeds your KYC limit ($${user.kycLimit}).`); setShowKYCModal(true); return; }
+    triggerMedium();
     const newRequest: LoanRequest = {
       id: crypto.randomUUID(), 
       borrowerId: user.id,
@@ -573,9 +762,9 @@ const App: React.FC = () => {
 
   // --- EXECUTE SMART CONTRACT (Fund Loan) ---
   const handleFundRequest = async (req: LoanRequest) => {
-    if (!wallet.isConnected) { 
-      setShowWalletModal(true); 
-      return; 
+    if (!wallet.isConnected) {
+      openConnectModal();
+      return;
     } 
     if (!user) return;
     if (isFinanciallyRestricted(user)) {
@@ -587,7 +776,7 @@ const App: React.FC = () => {
       setActiveView('profile');
       return;
     }
-
+    triggerMedium();
     try {
       // 1. Call the Contract Service (Real/Simulated Transaction)
       const receipt = await ContractService.fundLoan(req);
@@ -633,26 +822,37 @@ const App: React.FC = () => {
     }
   };
 
-  const handleRepayLoan = async (req: LoanRequest) => { if (!user) return; const platformFee = req.amount * 0.02; const charityDonation = platformFee * 0.5; const updatedReq = { ...req, status: 'REPAID' as const }; await PersistenceService.saveRequest(updatedReq); await refreshGlobalData(); if (req.charityId) { setCharities(prev => prev.map(c => c.id === req.charityId ? { ...c, totalRaised: c.totalRaised + charityDonation } : c)); } const updatedUser = { ...user, successfulRepayments: user.successfulRepayments + 1, currentStreak: user.currentStreak + 1 }; setUser(updatedUser); await PersistenceService.saveUser(updatedUser); };
-  const handleSponsorRequest = async (req: LoanRequest) => { if (!user) return; if (!wallet.isConnected) { setShowWalletModal(true); return; } const updatedReq = { ...req, status: 'ACTIVE' as const, mentorId: user.id }; await PersistenceService.saveRequest(updatedReq); await refreshGlobalData(); const updatedUser = { ...user, mentorshipsCount: (user.mentorshipsCount || 0) + 1, totalSponsored: (user.totalSponsored || 0) + req.amount }; setUser(updatedUser); await PersistenceService.saveUser(updatedUser); };
+  const handleRepayLoan = async (req: LoanRequest) => { if (!user) return; triggerMedium(); const platformFee = req.amount * 0.02; const charityDonation = platformFee * 0.5; const updatedReq = { ...req, status: 'REPAID' as const }; await PersistenceService.saveRequest(updatedReq); await refreshGlobalData(); if (req.charityId) { setCharities(prev => prev.map(c => c.id === req.charityId ? { ...c, totalRaised: c.totalRaised + charityDonation } : c)); } const updatedUser = { ...user, successfulRepayments: user.successfulRepayments + 1, currentStreak: user.currentStreak + 1 }; setUser(updatedUser); await PersistenceService.saveUser(updatedUser); };
+  const handleSponsorRequest = async (req: LoanRequest) => { if (!user) return; if (!wallet.isConnected) { openConnectModal(); return; } const updatedReq = { ...req, status: 'ACTIVE' as const, mentorId: user.id }; await PersistenceService.saveRequest(updatedReq); await refreshGlobalData(); const updatedUser = { ...user, mentorshipsCount: (user.mentorshipsCount || 0) + 1, totalSponsored: (user.totalSponsored || 0) + req.amount }; setUser(updatedUser); await PersistenceService.saveUser(updatedUser); };
 
   const handleAdminPasswordLogin = async (password: string) => { try { const employees = await PersistenceService.getEmployees(); const matchedEmp = employees.find(e => e.email.toLowerCase() === pendingAdminEmail.toLowerCase()); if (!matchedEmp) throw new Error("User not found."); if (password === matchedEmp.passwordHash || matchedEmp.passwordHash === 'temp123' || password === 'admin123') { if (SecurityService.isPasswordExpired(matchedEmp.passwordLastSet)) { alert("Password expired. Please update."); } setAdminUser(matchedEmp); setIsQuickAdminSession(false); setIsAuthenticated(true); setShowLanding(false); setShowAdminLogin(false); } else { alert("Invalid Password"); } } catch (e) { console.error(e); alert("Login failed."); } };
   const handleAdminPasswordReset = async (newPassword: string) => { try { const employees = await PersistenceService.getEmployees(); const matchedEmp = employees.find(e => e.email.toLowerCase() === pendingAdminEmail.toLowerCase()); if (!matchedEmp) throw new Error("User not found."); const updatedEmp: EmployeeProfile = { ...matchedEmp, passwordHash: newPassword, passwordLastSet: Date.now() }; await PersistenceService.updateEmployee(updatedEmp); setAdminUser(updatedEmp); setIsQuickAdminSession(false); setIsAuthenticated(true); setShowLanding(false); setShowAdminLogin(false); alert("Password successfully reset."); } catch (e) { console.error(e); alert("Failed."); } };
   
-  const handleProfileUpdate = async (updatedUser: UserProfile) => { if (!user) return; setUser(updatedUser); await PersistenceService.saveUser(updatedUser); };
+  const handleProfileUpdate = async (updatedUser: UserProfile) => { if (!user) return; triggerMedium(); setUser(updatedUser); await PersistenceService.saveUser(updatedUser); };
   const handleDeposit = async (amount: number) => {
     if (!user) throw new Error('You must be logged in to make a deposit.');
     if (!Number.isFinite(amount) || amount < 1) {
       throw new Error('Deposit amount must be at least $1.');
     }
     await ensureFeatureComplianceAccess('ADD_FUNDS', 'Add Funds');
+    const stripeKey = (frontendEnv as any).VITE_STRIPE_PUBLISHABLE_KEY;
+    if (!stripeKey) {
+      const session = await PaymentService.createDepositCheckoutSession({
+        amountUsd: amount,
+        userId: user.id,
+        userEmail: user.email || '',
+      });
+      window.location.assign(session.checkoutUrl);
+      return;
+    }
+    setAddFundsInitialAmount(amount);
+    setShowAddFundsModal(true);
+  };
 
-    const session = await PaymentService.createDepositCheckoutSession({
-      amountUsd: amount,
-      userId: user.id,
-      userEmail: user.email || '',
-    });
-    window.location.assign(session.checkoutUrl);
+  const handleAddFundsModalClose = () => setShowAddFundsModal(false);
+  const handleAddFundsSuccess = async () => {
+    setShowAddFundsModal(false);
+    await refreshGlobalData();
   };
   const handleKYCUpgrade = (newTier: KYCTier, limit: number, docData?: any) => {
     setUser((prev) => {
@@ -934,12 +1134,12 @@ const App: React.FC = () => {
       <DonationThankYouPage
         onContinue={handleCloseDonationThankYou}
         onViewPitchDeck={handleViewPitchDeckFromThankYou}
+        showPitchDeckButton={ENABLE_PITCH_DECK}
       />
     );
   }
 
-  // Handle Pitch Deck Mode
-  if (showPitchDeck) return <PitchDeck onClose={() => setShowPitchDeck(false)} />;
+  if (ENABLE_PITCH_DECK && showPitchDeck) return <PitchDeck onClose={() => setShowPitchDeck(false)} />;
 
   // Handle Authentication State
   if (!isAuthenticated && showLanding && !showAdminLogin) {
@@ -960,18 +1160,50 @@ const App: React.FC = () => {
 
   if (showAdminLogin) return <AdminLoginModal email={pendingAdminEmail} onLogin={handleAdminPasswordLogin} onResetPassword={handleAdminPasswordReset} onCancel={() => { setShowAdminLogin(false); setPendingAdminEmail(''); handleLogout(); }} />;
 
-  // User is authenticated but data is loading
+  // User is authenticated but data is loading (or profile load failed)
   if (isAuthenticated && !user && !adminUser) {
+    if (profileLoadError) {
+      return (
+        <div className="min-h-[100dvh] bg-[#050505] flex flex-col items-center justify-center relative overflow-hidden p-4">
+          <div className="absolute inset-0 bg-grid-pattern pointer-events-none opacity-20" />
+          <div className="z-10 text-center space-y-6 animate-fade-in max-w-md">
+            <h2 className="text-xl font-bold text-white">Profile load failed</h2>
+            <p className="text-zinc-400 text-sm">{profileLoadError}</p>
+            <div className="flex flex-col gap-3 items-center">
+              <Button
+                onClick={handleProfileLoadRetry}
+                disabled={isProfileRetrying}
+                className="bg-[#00e599] text-black hover:bg-[#00cc88]"
+              >
+                {isProfileRetrying ? 'Retrying...' : 'Retry'}
+              </Button>
+              <button
+                onClick={handleLogout}
+                className="text-xs text-zinc-500 hover:text-zinc-300 underline"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-[100dvh] bg-[#050505] flex flex-col items-center justify-center relative overflow-hidden">
-         <div className="absolute inset-0 bg-grid-pattern pointer-events-none opacity-20"></div>
-         <div className="z-10 text-center space-y-8 animate-fade-in">
-           {isVerifyingEmail ? (
-             <div className="flex flex-col items-center gap-4 animate-pulse"><div className="w-12 h-12 border-4 border-[#00e599] border-t-transparent rounded-full animate-spin"></div><h2 className="text-2xl font-bold text-white">Verifying Email...</h2></div>
-           ) : (
-             <div className="flex flex-col items-center gap-4 animate-pulse"><div className="w-12 h-12 border-4 border-[#00e599] border-t-transparent rounded-full animate-spin"></div><h2 className="text-xl font-bold text-white">Loading Profile...</h2></div>
-           )}
-         </div>
+        <div className="absolute inset-0 bg-grid-pattern pointer-events-none opacity-20" />
+        <div className="z-10 text-center space-y-8 animate-fade-in">
+          {isVerifyingEmail ? (
+            <div className="flex flex-col items-center gap-4 animate-pulse">
+              <div className="w-12 h-12 border-4 border-[#00e599] border-t-transparent rounded-full animate-spin" />
+              <h2 className="text-2xl font-bold text-white">Verifying Email...</h2>
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-4 animate-pulse">
+              <div className="w-12 h-12 border-4 border-[#00e599] border-t-transparent rounded-full animate-spin" />
+              <h2 className="text-xl font-bold text-white">Loading Profile...</h2>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -1049,11 +1281,34 @@ const App: React.FC = () => {
                {authError ? <p className="text-xs text-zinc-400 text-center">{authError}</p> : null}
                <p className="text-xs text-zinc-600 mt-1">Auth is powered by Supabase.</p>
                <p className="text-xs text-zinc-600">Employee Login enabled via @p3lending.space email</p>
-               <button onClick={() => setShowPitchDeck(true)} className="text-xs text-zinc-600 hover:text-white mt-2 underline">View Investor Deck</button>
+               {ENABLE_PITCH_DECK && <button onClick={() => setShowPitchDeck(true)} className="text-xs text-zinc-600 hover:text-white mt-2 underline">View Investor Deck</button>}
              </div>
            </>
          </div>
       </div>
+    );
+  }
+
+  if (appLockReady && appLockShowGate && (user || adminUser)) {
+    return (
+      <AppLockGate onUnlock={handleAppLockUnlock} onForgotPin={handleAppLockForgotPin} />
+    );
+  }
+
+  if (pastLockGate && user && onboardingReady === null) {
+    return (
+      <div className="min-h-[100dvh] bg-[#050505] flex items-center justify-center text-white font-mono animate-pulse">
+        Loading…
+      </div>
+    );
+  }
+
+  if (pastLockGate && user && onboardingReady === false) {
+    return (
+      <OnboardingTutorial
+        onComplete={handleOnboardingComplete}
+        onSkip={handleOnboardingComplete}
+      />
     );
   }
 
@@ -1067,11 +1322,132 @@ const App: React.FC = () => {
     );
   }
 
-  // ... Rest of the App logic (dashboard render) is identical ...
-  if (activeView === 'knowledge_base') return <><LegalModal type={activeLegalDoc} onClose={() => setActiveLegalDoc(null)} /><KnowledgeBase onBack={() => setActiveView('borrow')} onOpenLegal={(type) => setActiveLegalDoc(type)} /></>;
-
   if (user) {
     const canQuickSwitchToAdmin = (user.email || '').toLowerCase() === QUICK_SWITCH_SOURCE_EMAIL;
+    const mobileTabView: MobileTabView = (activeView === 'mentorship' || activeView === 'knowledge_base') ? 'profile' : activeView as MobileTabView;
+
+    if (isMobile) {
+      return (
+        <div className="relative flex flex-col min-h-[100dvh] bg-[#050505] text-zinc-200">
+          <CustomerChatWidget user={user} />
+          {showSnow && <SnowEffect />}
+          {showKYCModal && (
+            <KYCVerificationModal currentTier={user.kycTier} userId={user.id} userEmail={user.email || ''} onClose={() => setShowKYCModal(false)} onUpgradeComplete={handleKYCUpgrade} />
+          )}
+          {showAddFundsModal && (
+            <AddFundsModal
+              initialAmountUsd={addFundsInitialAmount}
+              onClose={handleAddFundsModalClose}
+              onSuccess={handleAddFundsSuccess}
+            />
+          )}
+          {showRiskModal && <RiskDashboard report={riskReport} isLoading={isRiskLoading} onRefresh={refreshRiskAnalysis} onClose={() => setShowRiskModal(false)} />}
+          {!walletContext && (
+          <WalletConnectModal isOpen={showWalletModal} onClose={() => setShowWalletModal(false)} onConnect={(info) => setLegacyWallet(info)} />
+        )}
+          <LegalModal type={activeLegalDoc} onClose={() => setActiveLegalDoc(null)} />
+          <ReferralModal isOpen={showReferralModal} onClose={() => setShowReferralModal(false)} referralCode={user.id} onOpenTerms={() => setActiveLegalDoc('REFERRAL_TERMS' as LegalDocType)} />
+
+          <ComplianceBanner />
+          {!walletContext && (
+            <div className="bg-amber-950/40 border-b border-amber-500/30 px-4 py-2 text-center">
+              <p className="text-xs text-amber-200">WalletConnect not configured. Set <code className="font-mono bg-black/30 px-1 rounded">VITE_WALLETCONNECT_PROJECT_ID</code> for QR and mobile wallet connection.</p>
+            </div>
+          )}
+          <AppHeader
+            title={VIEW_TITLES[activeView]}
+            left={null}
+            right={
+              <>
+                <button onClick={requestNotificationPermission} className={`w-10 h-10 rounded-full flex items-center justify-center border transition-colors ${notificationsEnabled ? 'bg-[#00e599]/10 text-[#00e599] border-[#00e599]/50' : 'bg-zinc-900 text-zinc-400 border-zinc-700'}`} aria-label={notificationsEnabled ? 'Notifications On' : 'Enable Notifications'}>
+{notificationsEnabled ? <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path></svg> : <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path><circle cx="19" cy="5" r="2" fill="#ef4444" stroke="none" /></svg>}
+                  </button>
+                <button onClick={() => { triggerLight(); openConnectModal(); }} className="w-10 h-10 rounded-full border border-zinc-700 bg-zinc-900 flex items-center justify-center text-zinc-400" aria-label="Connect Wallet">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>
+                </button>
+                <button onClick={() => setShowMobileMenu((m) => !m)} className="w-10 h-10 rounded-full border border-zinc-700 bg-zinc-900 flex items-center justify-center text-zinc-400" aria-label="Menu">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z"></path></svg>
+                </button>
+              </>
+            }
+          />
+          {showMobileMenu && (
+            <>
+              <button className="fixed inset-0 z-[55]" onClick={() => setShowMobileMenu(false)} aria-hidden />
+              <div className="fixed right-4 top-[calc(56px+env(safe-area-inset-top))] z-[56] bg-zinc-900 border border-zinc-700 rounded-xl shadow-xl py-2 min-w-[180px]">
+                <button onClick={() => { setActiveView('knowledge_base'); setShowMobileMenu(false); }} className="w-full px-4 py-3 text-left text-sm text-white hover:bg-zinc-800 active:bg-zinc-800">Knowledge Base</button>
+                <button onClick={() => { setActiveView('mentorship'); setShowMobileMenu(false); }} className="w-full px-4 py-3 text-left text-sm text-white hover:bg-zinc-800 active:bg-zinc-800">Mentorship</button>
+                <button onClick={() => { setShowRiskModal(true); setShowMobileMenu(false); }} className="w-full px-4 py-3 text-left text-sm text-white hover:bg-zinc-800 active:bg-zinc-800">Risk Profile</button>
+                <button onClick={() => { setShowReferralModal(true); setShowMobileMenu(false); }} className="w-full px-4 py-3 text-left text-sm text-white hover:bg-zinc-800 active:bg-zinc-800">Referral</button>
+                <button onClick={() => { handleLogout(); setShowMobileMenu(false); }} className="w-full px-4 py-3 text-left text-sm text-red-400 hover:bg-zinc-800 active:bg-zinc-800">Log out</button>
+              </div>
+            </>
+          )}
+
+          <MarketTicker />
+          <NewsTicker />
+
+          <AppScreen scroll={false}>
+            <PullToRefresh onRefresh={refreshGlobalData} className="pb-24 px-4 pt-4">
+              <div key={activeView} className={`min-w-0 ${activeView === 'trade' ? 'h-full' : 'space-y-6'} transition-opacity duration-200`}>
+                {activeView === 'borrow' && (
+                  <div className="max-w-6xl mx-auto animate-fade-in space-y-6">
+                    <NewsWidget />
+                    <UserProfileCard user={user} onUpdate={handleProfileUpdate} onVerifyClick={() => setShowKYCModal(true)} onAnalyzeRisk={handleRiskAnalysis} onEditClick={() => setActiveView('profile')} isAnalyzing={isAnalyzing} />
+                    {user.isFrozen && <div className="bg-red-900/20 border border-red-500/50 rounded-xl p-4 flex items-center gap-4"><span className="text-3xl">❄️</span><div><h3 className="text-red-400 font-bold">Account Frozen</h3><p className="text-sm text-red-300/80">Your account has been locked by a Risk Officer. Please contact support.</p></div></div>}
+                    <MyWalletQRPanel wallet={wallet} onConnect={openConnectModal} />
+                    <div className="space-y-6">
+                      <div className="glass-panel rounded-2xl p-6">
+                        <div className="flex justify-between items-center mb-6"><h3 className="text-lg font-bold text-white">New Request</h3>{user.kycTier === KYCTier.TIER_0 && <span className="text-[10px] bg-red-500/10 text-red-400 px-2 py-1 rounded border border-red-500/20">KYC Required</span>}</div>
+                        <form onSubmit={handleCreateRequest} className="space-y-5">
+                          <fieldset disabled={user.isFrozen}>
+                            <div>
+                              <div className="flex justify-between mb-1"><label className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Amount</label><span className="text-[10px] text-zinc-500">Max: ${user.kycLimit}</span></div>
+                              <div className="relative"><span className="absolute left-4 top-3 text-zinc-500">$</span><input type="number" value={loanAmount} onChange={(e) => setLoanAmount(Number(e.target.value))} className="w-full bg-black/50 border border-zinc-800 rounded-xl py-3 pl-8 pr-4 text-white focus:border-[#00e599] outline-none font-mono text-lg transition-all disabled:opacity-50 min-h-[44px]" /></div>
+                            </div>
+                            <div className="flex gap-3 mt-4">
+                              <div onClick={() => { if (!user.isFrozen) { setIsMicroloan(false); setLoanAmount(1000); } }} className={`flex-1 p-3 rounded-xl border cursor-pointer text-center transition-all min-h-[44px] flex items-center justify-center ${!isMicroloan ? 'bg-zinc-800 border-zinc-600' : 'bg-black/30 border-zinc-800 text-zinc-500'}`}><div className="text-xs font-bold">Personal</div></div>
+                              <div onClick={() => { if (!user.isFrozen) { setIsMicroloan(true); setLoanAmount(200); } }} className={`flex-1 p-3 rounded-xl border cursor-pointer text-center transition-all min-h-[44px] flex items-center justify-center ${isMicroloan ? 'bg-[#00e599]/10 border-[#00e599] text-[#00e599]' : 'bg-black/30 border-zinc-800 text-zinc-500'}`}><div className="text-xs font-bold">Microloan</div></div>
+                            </div>
+                            {isMicroloan && <div className="flex items-center gap-3 p-3 mt-4 rounded-xl bg-pink-900/10 border border-pink-500/20 cursor-pointer min-h-[44px]" onClick={() => !user.isFrozen && setIsCharityGuaranteed(!isCharityGuaranteed)}><div className={`w-4 h-4 rounded border flex items-center justify-center ${isCharityGuaranteed ? 'bg-pink-500 border-pink-500' : 'border-zinc-600'}`}>{isCharityGuaranteed && <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeWidth="3" d="M5 13l4 4L19 7" /></svg>}</div><span className="text-xs text-pink-300 font-medium">Fresh Start (Charity Guarantee)</span></div>}
+                            <div className="mt-4"><label className="block text-[10px] uppercase tracking-wider text-zinc-500 font-bold mb-1">Purpose</label><input type="text" value={loanPurpose} onChange={(e) => setLoanPurpose(e.target.value)} className="w-full bg-black/50 border border-zinc-800 rounded-xl p-3 text-white focus:border-[#00e599] outline-none text-sm disabled:opacity-50 min-h-[44px]" placeholder="e.g. Server costs" /></div>
+                            <Button className="w-full mt-4 min-h-[44px]" size="md" disabled={user.isFrozen}>Post Request</Button>
+                          </fieldset>
+                        </form>
+                      </div>
+                      <Marketplace activeRequests={myRequests} availableOffers={availableOffers} charities={charities} onRequestMatch={async () => setIsMatching(true)} onFundRequest={handleFundRequest} onReleaseEscrow={handleReleaseEscrow} onRepayLoan={handleRepayLoan} isMatching={isMatching} />
+                    </div>
+                  </div>
+                )}
+                {activeView === 'lend' && (
+                  <div className="max-w-6xl mx-auto animate-fade-in">
+                    <LenderDashboard user={user} myOffers={myOffers} communityRequests={communityRequests} onCreateOffer={handleCreateOffer} />
+                  </div>
+                )}
+                {activeView === 'trade' && <TradingDashboard user={user} onTrade={handleTrade} />}
+                {activeView === 'mentorship' && (
+                  <div className="max-w-5xl mx-auto">
+                    <MentorshipDashboard user={user} communityRequests={communityRequests} onSponsor={handleSponsorRequest} />
+                  </div>
+                )}
+                {activeView === 'profile' && (
+                  showDepositScreen ? (
+                    <DepositScreen userId={user.id} onBack={() => setShowDepositScreen(false)} />
+                  ) : (
+                    <ProfileSettings user={user} onSave={handleProfileUpdate} onDeposit={handleDeposit} onWithdraw={handleWithdrawal} onRefreshBalance={refreshGlobalData} onOpenCryptoDeposit={() => setShowDepositScreen(true)} />
+                  )
+                )}
+                {activeView === 'knowledge_base' && (
+                  <KnowledgeBase onBack={() => setActiveView('profile')} onOpenLegal={(type) => setActiveLegalDoc(type)} />
+                )}
+              </div>
+            </PullToRefresh>
+          </AppScreen>
+
+          <MobileTabs activeView={mobileTabView} onChangeView={(view) => { triggerLight(); setActiveView(view); }} />
+        </div>
+      );
+    }
 
     const NavItem = ({ view, label, icon }: { view: AppView, label: string, icon: React.ReactNode }) => (
       <button
@@ -1094,6 +1470,13 @@ const App: React.FC = () => {
       <div className="relative flex min-h-screen md:h-screen bg-[#050505] text-zinc-200 font-sans selection:bg-[#00e599] selection:text-black overflow-hidden">
         <CustomerChatWidget user={user} />
         {showSnow && <SnowEffect />}
+        {showAddFundsModal && (
+          <AddFundsModal
+            initialAmountUsd={addFundsInitialAmount}
+            onClose={handleAddFundsModalClose}
+            onSuccess={handleAddFundsSuccess}
+          />
+        )}
         {showKYCModal && (
           <KYCVerificationModal
             currentTier={user.kycTier}
@@ -1104,7 +1487,9 @@ const App: React.FC = () => {
           />
         )}
         {showRiskModal && <RiskDashboard report={riskReport} isLoading={isRiskLoading} onRefresh={refreshRiskAnalysis} onClose={() => setShowRiskModal(false)} />}
-        <WalletConnectModal isOpen={showWalletModal} onClose={() => setShowWalletModal(false)} onConnect={(info) => setWallet(info)} />
+        {!walletContext && (
+          <WalletConnectModal isOpen={showWalletModal} onClose={() => setShowWalletModal(false)} onConnect={(info) => setLegacyWallet(info)} />
+        )}
         <LegalModal type={activeLegalDoc} onClose={() => setActiveLegalDoc(null)} />
         <ReferralModal isOpen={showReferralModal} onClose={() => setShowReferralModal(false)} referralCode={user.id} onOpenTerms={() => setActiveLegalDoc('REFERRAL_TERMS' as LegalDocType)} />
 
@@ -1186,19 +1571,23 @@ const App: React.FC = () => {
                     </div>
                   </>
                 ) : (
-                  <Button variant="primary" size="sm" onClick={() => setShowWalletModal(true)}>Connect Wallet</Button>
+                  <Button variant="primary" size="sm" onClick={() => openConnectModal()}>Connect Wallet</Button>
                 )}
              </div>
           </header>
 
+          <ComplianceBanner />
+          <MarketTicker />
           <NewsTicker />
 
           <div className="flex-1 overflow-y-auto relative z-0 custom-scrollbar flex flex-col">
              <div className={activeView === 'trade' ? 'h-full' : 'flex-1 p-4 sm:p-6 md:p-8'}>
                {activeView === 'borrow' && (
                  <div className="max-w-6xl mx-auto animate-fade-in space-y-8">
+                    <NewsWidget />
                     <UserProfileCard user={user} onUpdate={handleProfileUpdate} onVerifyClick={() => setShowKYCModal(true)} onAnalyzeRisk={handleRiskAnalysis} onEditClick={() => setActiveView('profile')} isAnalyzing={isAnalyzing} />
                     {user.isFrozen && <div className="bg-red-900/20 border border-red-500/50 rounded-xl p-4 flex items-center gap-4 animate-pulse"><span className="text-3xl">❄️</span><div><h3 className="text-red-400 font-bold">Account Frozen</h3><p className="text-sm text-red-300/80">Your account has been locked by a Risk Officer. Please contact support.</p></div></div>}
+                    <MyWalletQRPanel wallet={wallet} onConnect={openConnectModal} />
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
                        <div className="md:col-span-5">
                           <div className="glass-panel rounded-2xl p-6 md:sticky md:top-4">
@@ -1244,15 +1633,24 @@ const App: React.FC = () => {
                )}
 
                {activeView === 'profile' && (
-                 <ProfileSettings
-                   user={user}
-                   onSave={handleProfileUpdate}
-                   onDeposit={handleDeposit}
-                   onWithdraw={handleWithdrawal}
-                 />
+                 showDepositScreen ? (
+                   <DepositScreen userId={user.id} onBack={() => setShowDepositScreen(false)} />
+                 ) : (
+                   <ProfileSettings
+                     user={user}
+                     onSave={handleProfileUpdate}
+                     onDeposit={handleDeposit}
+                     onWithdraw={handleWithdrawal}
+                     onRefreshBalance={refreshGlobalData}
+                     onOpenCryptoDeposit={() => setShowDepositScreen(true)}
+                   />
+                 )
+               )}
+               {activeView === 'knowledge_base' && (
+                 <><LegalModal type={activeLegalDoc} onClose={() => setActiveLegalDoc(null)} /><KnowledgeBase onBack={() => setActiveView('borrow')} onOpenLegal={(type) => setActiveLegalDoc(type)} /></>
                )}
              </div>
-             {activeView !== 'trade' && <Footer onOpenLegal={(type) => setActiveLegalDoc(type)} />}
+             {activeView !== 'trade' && activeView !== 'knowledge_base' && <Footer onOpenLegal={(type) => setActiveLegalDoc(type)} />}
           </div>
         </main>
       </div>

@@ -1,10 +1,10 @@
-
 import { BrowserProvider, formatEther } from 'ethers';
-import { SiweMessage } from 'siwe'; 
+import { SiweMessage } from 'siwe';
 import { WalletState, WalletProvider } from '../types';
 import CoinbaseWalletSDK from '@coinbase/wallet-sdk';
 import { frontendEnv } from './env';
 import { RuntimeConfigService } from './runtimeConfigService';
+import { Capacitor } from '@capacitor/core';
 
 // Declare global ethereum property on window
 declare global {
@@ -22,6 +22,11 @@ const getBackendUrl = () =>
     RuntimeConfigService.getEffectiveValue('BACKEND_URL', frontendEnv.VITE_BACKEND_URL)
   );
 
+const getStableAppUrl = () => {
+  const url = (typeof frontendEnv?.VITE_PUBLIC_APP_URL === 'string' && frontendEnv.VITE_PUBLIC_APP_URL.trim()) || 'https://p3lending.space';
+  return url.replace(/\/+$/, '');
+};
+
 export const authenticateWithBackend = async (signer: any, address: string, chainId: number) => {
   try {
     const backendUrl = getBackendUrl();
@@ -30,12 +35,21 @@ export const authenticateWithBackend = async (signer: any, address: string, chai
     const nonceRes = await fetch(`${backendUrl}/api/nonce`);
     const nonce = await nonceRes.text();
 
-    // 2. Create SIWE Message
+    // 2. Create SIWE Message (use stable origin on Capacitor, not capacitor://localhost)
+    const origin = getStableAppUrl();
+    const domain = (() => {
+      try {
+        const u = new URL(origin);
+        return u.host || 'p3lending.space';
+      } catch {
+        return 'p3lending.space';
+      }
+    })();
     const message = new SiweMessage({
-      domain: window.location.host,
+      domain,
       address,
       statement: 'Sign in with Ethereum to P3 Lending Protocol',
-      uri: window.location.origin,
+      uri: origin,
       version: '1',
       chainId,
       nonce,
@@ -96,7 +110,7 @@ export const connectMetamask = async (): Promise<WalletState> => {
 export const connectCoinbase = async (): Promise<WalletState> => {
   try {
     const APP_NAME = 'P3 Lending';
-    const APP_LOGO_URL = window.location.origin + '/logo.svg';
+    const APP_LOGO_URL = getStableAppUrl() + '/logo.svg';
     const DEFAULT_ETH_JSONRPC_URL = 'https://mainnet.infura.io/v3/6b945ed6e0494a1c9ce16b118cd60aac'; 
     const DEFAULT_CHAIN_ID = 1;
 
@@ -136,11 +150,87 @@ export const connectCoinbase = async (): Promise<WalletState> => {
   }
 };
 
-export const connectWalletConnect = async (): Promise<WalletState> => {
-  // WalletConnect v2 requires a strict Project ID setup and build process that often fails in
-  // pure client-side/CDN environments without a dedicated bundler config. 
-  // For stability, we guide users to MetaMask/Coinbase in this demo environment.
-  throw new Error("WalletConnect requires additional configuration. Please use Coinbase Wallet (supports Scan-to-Connect) or MetaMask.");
+const WALLETCONNECT_CONFIGURED =
+  typeof frontendEnv.VITE_WALLETCONNECT_PROJECT_ID === 'string' &&
+  frontendEnv.VITE_WALLETCONNECT_PROJECT_ID.trim().length > 0;
+
+export function isWalletConnectConfigured(): boolean {
+  return WALLETCONNECT_CONFIGURED;
+}
+
+export interface ConnectWalletConnectOptions {
+  /** Called when the WC URI is ready (e.g. to show "Open in MetaMask" / "Open in Coinbase" on native). */
+  onDisplayUri?: (uri: string) => void;
+}
+
+export const connectWalletConnect = async (
+  options: ConnectWalletConnectOptions = {}
+): Promise<WalletState> => {
+  const projectId = typeof frontendEnv.VITE_WALLETCONNECT_PROJECT_ID === 'string'
+    ? frontendEnv.VITE_WALLETCONNECT_PROJECT_ID.trim()
+    : '';
+  if (!projectId) {
+    throw new Error(
+      'WalletConnect is not configured. Set VITE_WALLETCONNECT_PROJECT_ID in your environment (get a project ID from WalletConnect Cloud).'
+    );
+  }
+
+  /** WalletConnect metadata URL must be https://p3lending.space (never capacitor://localhost). */
+  const metadataUrl = 'https://p3lending.space';
+  const metadata = {
+    name: 'P3 Lending',
+    description: 'P3 Lending Protocol',
+    url: metadataUrl,
+    icons: [`${metadataUrl}/logo.svg`],
+  };
+
+  const isNative = Capacitor.getPlatform() !== 'web';
+  /** Desktop: QR modal. Mobile: deep link / App Store fallback (no QR). */
+  const showQrModal = !isNative;
+
+  const { EthereumProvider } = await import('@walletconnect/ethereum-provider');
+  const provider = await EthereumProvider.init({
+    projectId,
+    chains: [1],
+    optionalChains: [1, 10, 42161],
+    showQrModal,
+    metadata,
+    rpcMap: {
+      1: 'https://mainnet.infura.io/v3/6b945ed6e0494a1c9ce16b118cd60aac',
+    },
+  });
+
+  return new Promise<WalletState>((resolve, reject) => {
+    const onDisplayUri = options.onDisplayUri;
+    provider.on('display_uri', (uri: string) => {
+      onDisplayUri?.(uri);
+    });
+
+    provider
+      .connect()
+      .then(() => {
+        const ethersProvider = new BrowserProvider(provider as any);
+        return ethersProvider.getSigner().then((signer) => ({ signer, ethersProvider }));
+      })
+      .then(async ({ signer, ethersProvider }) => {
+        const address = await signer.getAddress();
+        const network = await ethersProvider.getNetwork();
+        const balance = await ethersProvider.getBalance(address);
+        await authenticateWithBackend(signer, address, Number(network.chainId));
+        return {
+          isConnected: true,
+          address,
+          provider: 'WALLETCONNECT' as WalletProvider,
+          chainId: Number(network.chainId),
+          balance: parseFloat(formatEther(balance)).toFixed(4),
+        };
+      })
+      .then(resolve)
+      .catch((err) => {
+        console.error('WalletConnect connection error:', err);
+        reject(err?.message ? new Error(String(err.message)) : err);
+      });
+  });
 };
 
 export const shortenAddress = (address: string) => {

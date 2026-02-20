@@ -12,9 +12,14 @@ import paymentRoutes from './routes/paymentRoutes';
 import waitlistRoutes from './routes/waitlistRoutes';
 import tradingRoutes from './routes/tradingRoutes';
 import withdrawalRoutes from './routes/withdrawalRoutes';
+import connectRoutes from './routes/connectRoutes';
+import walletRoutes from './routes/walletRoutes';
 import plaidRoutes from './routes/plaidRoutes';
+import { DepositWebhookController } from './controllers/depositWebhookController';
 import notificationRoutes from './routes/notificationRoutes';
 import complianceRoutes from './routes/complianceRoutes';
+import marketRoutes from './routes/marketRoutes';
+import newsRoutes from './routes/newsRoutes';
 import { PaymentController } from './controllers/paymentController';
 import { VerificationController } from './controllers/verificationController';
 import { TradingController } from './controllers/tradingController';
@@ -34,6 +39,11 @@ export const createApp = () => {
         express.raw({ type: 'application/json' }),
         VerificationController.handleStripeIdentityWebhook
     );
+    app.post(
+        '/api/webhooks/:provider',
+        express.raw({ type: 'application/json' }),
+        DepositWebhookController.handleDepositWebhook
+    );
 
     app.use(express.json());
 
@@ -45,10 +55,14 @@ export const createApp = () => {
     app.use('/api/payments', paymentRoutes);
     app.use('/api/waitlist', waitlistRoutes);
     app.use('/api/trading', tradingRoutes);
-    app.use('/api/withdrawals', withdrawalRoutes);
-    app.use('/api/plaid', plaidRoutes);
+app.use('/api/withdrawals', withdrawalRoutes);
+app.use('/api/connect', connectRoutes);
+app.use('/api/wallet', walletRoutes);
+app.use('/api/plaid', plaidRoutes);
     app.use('/api/notifications', notificationRoutes);
     app.use('/api/compliance', complianceRoutes);
+    app.use('/api/market', marketRoutes);
+    app.use('/api/news', newsRoutes);
     app.get('/api/prices', publicApiLimiter, TradingController.getPrices);
 
     const getProviderStatus = () => ({

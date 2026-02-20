@@ -85,4 +85,16 @@ export const validatedEnv = cleanEnv(process.env, {
   }),
   ETH_RPC_URL: str({ default: 'http://127.0.0.1:8545' }),
   P3_PROTOCOL_ADDRESS: str({ default: '0x0000000000000000000000000000000000000000' }),
+  MARKET_DATA_API_KEY: str({
+    default: '',
+    desc: 'Finnhub API key for stock quotes (GET /api/market/quotes). Free tier: 60 req/min.',
+  }),
+  DEPOSIT_WEBHOOK_SECRET: str({
+    default: '',
+    desc: 'Optional shared secret for deposit provider webhook signature verification (e.g. HMAC).',
+  }),
+  DEPOSIT_CONFIRMATION_THRESHOLD: num({
+    default: 12,
+    desc: 'Number of confirmations required before crediting crypto deposit to user balance.',
+  }),
 });

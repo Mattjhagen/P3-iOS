@@ -393,6 +393,100 @@ export const PaymentController = {
     },
 
     /**
+     * Creates a Stripe PaymentIntent for in-page deposits (Apple Pay / Card).
+     * Auth required. Returns clientSecret for Stripe Elements.
+     */
+    createPaymentIntent: async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const userId = req.auth?.userId;
+            if (!userId) {
+                return res.status(401).json({ success: false, error: 'Authentication required.' });
+            }
+            const amountCents = Number(req.body?.amountCents) || 0;
+            const currency = (typeof req.body?.currency === 'string' ? req.body.currency.trim() : 'usd').toLowerCase();
+            const stripe = getStripeClient();
+            if (!stripe) {
+                return res.status(503).json({
+                    success: false,
+                    error: 'Stripe is not configured on the server.',
+                });
+            }
+            if (!Number.isInteger(amountCents) || amountCents < 100 || amountCents > 10000000) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'amountCents must be an integer between 100 and 10000000 (e.g. $1–$100,000).',
+                });
+            }
+            await ComplianceService.requireFeatureApproval(userId, 'ADD_FUNDS');
+            const intent = await stripe.paymentIntents.create({
+                amount: amountCents,
+                currency: currency === 'usd' ? 'usd' : 'usd',
+                automatic_payment_methods: { enabled: true },
+                metadata: {
+                    userId,
+                    flow: 'deposit',
+                    amountUsd: (amountCents / 100).toFixed(2),
+                },
+            });
+            return res.status(200).json({
+                success: true,
+                data: { clientSecret: intent.client_secret, paymentIntentId: intent.id },
+            });
+        } catch (error: any) {
+            logger.error({ error: error.message }, 'Create PaymentIntent failed');
+            next(error);
+        }
+    },
+
+    /**
+     * Confirms a successful PaymentIntent and credits the user's ledger.
+     * Auth required. Idempotent by paymentIntentId.
+     */
+    confirmPayment: async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const userId = req.auth?.userId;
+            if (!userId) {
+                return res.status(401).json({ success: false, error: 'Authentication required.' });
+            }
+            const paymentIntentId = typeof req.body?.paymentIntentId === 'string' ? req.body.paymentIntentId.trim() : '';
+            if (!paymentIntentId) {
+                return res.status(400).json({ success: false, error: 'paymentIntentId is required.' });
+            }
+            const stripe = getStripeClient();
+            if (!stripe) {
+                return res.status(503).json({ success: false, error: 'Stripe is not configured on the server.' });
+            }
+            const pi = await stripe.paymentIntents.retrieve(paymentIntentId);
+            if (pi.metadata?.userId !== userId) {
+                return res.status(403).json({ success: false, error: 'PaymentIntent does not belong to this user.' });
+            }
+            if (pi.status !== 'succeeded') {
+                return res.status(400).json({
+                    success: false,
+                    error: `PaymentIntent not succeeded (status: ${pi.status}).`,
+                });
+            }
+            const amountUsd = Number(pi.metadata?.amountUsd) || pi.amount / 100;
+            const result = await AccountRecoveryService.processConfirmedDeposit({
+                userId,
+                depositedUsd: amountUsd,
+                stripeEventId: pi.id,
+                stripeSessionId: pi.id,
+            });
+            return res.status(200).json({
+                success: true,
+                data: {
+                    balanceUsd: result.balanceUsd,
+                    alreadyProcessed: result.alreadyProcessed,
+                },
+            });
+        } catch (error: any) {
+            logger.error({ error: error.message }, 'Confirm payment failed');
+            next(error);
+        }
+    },
+
+    /**
      * Creates a Stripe Checkout Session for public donations.
      */
     createDonationCheckoutSession: async (

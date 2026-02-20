@@ -22,7 +22,7 @@ export const UserProfileCard: React.FC<Props> = ({ user, onUpdate, onVerifyClick
       <div className="flex flex-col md:flex-row gap-8 items-center">
         
         {/* Left: Avatar & Gauge */}
-        <div className="flex flex-col items-center gap-4 min-w-[180px]">
+        <div className="flex flex-col items-center gap-4 min-w-0">
            <div className="w-40 h-40 relative">
               <ScoreGauge score={user.reputationScore} />
               {isAnalyzing && (

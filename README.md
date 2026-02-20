@@ -57,6 +57,26 @@ Notes:
 - Contract tests run from `contracts/` with `npm --prefix contracts test`.
 - Frontend env validation now requires `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 - Backend env validation now requires `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`.
+- **Wallet setup (WalletConnect Project ID):** For QR and mobile wallet connection you need a Reown (WalletConnect v2) project ID. Set `VITE_WALLETCONNECT_PROJECT_ID` in your environment; if missing, the app shows a “WalletConnect not configured” banner and the WalletConnect option is disabled. Optional: `VITE_PUBLIC_APP_URL` (default `https://p3lending.space`) for stable metadata and SIWE; `VITE_PUBLIC_APP_ICON_URL` for WalletConnect icon. See **Wallet setup (WalletConnect Project ID)** below and `docs/WALLETCONNECT.md`.
+
+## Wallet setup (WalletConnect Project ID)
+
+To enable **WalletConnect v2** (QR code on desktop and deep links on mobile):
+
+1. **Get a project ID** from [Reown Cloud](https://cloud.reown.com) (or [WalletConnect Cloud](https://cloud.walletconnect.com)): create a project and copy the **Project ID**. You do **not** need to register “Add wallet types” (that is for wallet apps).
+2. **Set the env var** (required for WalletConnect):
+   - **Local:** In project root `.env` add:
+     ```env
+     VITE_WALLETCONNECT_PROJECT_ID=your_project_id_here
+     ```
+   - **Netlify:** Site settings → Environment variables → add `VITE_WALLETCONNECT_PROJECT_ID`. Redeploy.
+   - **Capacitor / local builds:** Same `.env` or build-time env; ensure the var is set before `npm run build`.
+3. **Optional:** `VITE_PUBLIC_APP_URL` (default `https://p3lending.space`) for stable dApp metadata and SIWE so that `capacitor://localhost` never appears in wallet metadata.
+4. **Reown redirect URLs:** In your Reown project → Redirect URLs, add:
+   - `https://p3lending.space/*`
+   - `capacitor://localhost/*`
+
+If `VITE_WALLETCONNECT_PROJECT_ID` is missing, the app shows a **“WalletConnect not configured”** banner and the WalletConnect option in the connect modal is disabled. MetaMask and Coinbase Wallet (injected or deep link + App Store fallback) still work. See `docs/WALLETCONNECT.md` for details.
 
 ## Netlify Identity Invites
 

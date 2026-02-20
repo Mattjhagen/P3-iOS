@@ -1,8 +1,12 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { WagmiProvider } from 'wagmi';
 import App from './App';
 import * as serviceWorkerRegistration from './serviceWorkerRegistration';
 import { ClientLogService } from './services/clientLogService';
+import { getConfig, initWeb3Modal } from './wallet/wagmi';
+import { WalletStateBridge } from './wallet/WalletContext';
 
 // --- CRITICAL POLYFILLS FOR VITE/BROWSER COMPATIBILITY ---
 if (typeof window !== 'undefined') {
@@ -76,7 +80,7 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
     if (this.state.hasError) {
       return (
         <div style={{
-          height: '100vh',
+          minHeight: '100dvh',
           backgroundColor: '#050505',
           color: '#ef4444',
           display: 'flex',
@@ -124,11 +128,28 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
   }
 }
 
+const wagmiConfig = getConfig();
+if (wagmiConfig) {
+  initWeb3Modal();
+}
+
+const queryClient = new QueryClient();
+
 const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      {wagmiConfig ? (
+        <WagmiProvider config={wagmiConfig}>
+          <QueryClientProvider client={queryClient}>
+            <WalletStateBridge>
+              <App />
+            </WalletStateBridge>
+          </QueryClientProvider>
+        </WagmiProvider>
+      ) : (
+        <App />
+      )}
     </ErrorBoundary>
   </React.StrictMode>
 );

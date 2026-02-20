@@ -145,7 +145,7 @@ export const KnowledgeBase: React.FC<Props> = ({ onBack, onOpenLegal }) => {
       {/* Hero Search */}
       <div className="bg-zinc-900 border-b border-zinc-800 py-16 px-6 relative overflow-hidden">
         <div className="absolute inset-0 bg-grid-pattern opacity-10 pointer-events-none"></div>
-        <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-[#00e599]/5 rounded-full blur-3xl pointer-events-none"></div>
+        <div className="absolute top-0 right-0 w-[500px] h-[500px] max-w-[150vw] max-h-[150vw] bg-[#00e599]/5 rounded-full blur-3xl pointer-events-none"></div>
         
         <div className="max-w-3xl mx-auto text-center relative z-10">
            <h1 className="text-3xl md:text-5xl font-bold text-white mb-6">How can we help?</h1>

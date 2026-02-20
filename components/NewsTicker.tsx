@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getRssNews } from '../services/news';
 
 interface NewsItem {
   title: string;
@@ -12,27 +13,19 @@ export const NewsTicker: React.FC = () => {
   useEffect(() => {
     const fetchNews = async () => {
       try {
-        // We use rss2json to bypass CORS restrictions normally associated with fetching XML from external domains in the browser
-        const res = await fetch('https://api.rss2json.com/v1/api.json?rss_url=https://cointelegraph.com/rss');
-        const data = await res.json();
-        
-        if (data.status === 'ok' && data.items) {
-          const items = data.items.slice(0, 10).map((item: any) => ({
-            title: item.title,
-            link: item.link
-          }));
-          setNews(items);
-        } else {
-          throw new Error('Feed error');
-        }
+        const data = await getRssNews();
+        const items = (data.items || []).slice(0, 10).map((item) => ({
+          title: item.title,
+          link: item.link || '#',
+        }));
+        setNews(items);
       } catch (e) {
-        console.error("Failed to load crypto news", e);
-        // Fallback mock data if API fails
+        console.error('Failed to load news', e);
         setNews([
-           { title: "Bitcoin stabilizes as institutional interest grows in DeFi sector", link: "#" },
-           { title: "P3 Lending Protocol volume surges 200% after new reputation model release", link: "#" },
-           { title: "Regulatory clarity expected to boost crypto lending markets in Q4", link: "#" },
-           { title: "Ethereum gas fees drop to 6-month low, enabling micro-lending growth", link: "#" }
+          { title: 'Bitcoin stabilizes as institutional interest grows in DeFi sector', link: '#' },
+          { title: 'P3 Lending Protocol volume surges 200% after new reputation model release', link: '#' },
+          { title: 'Regulatory clarity expected to boost crypto lending markets in Q4', link: '#' },
+          { title: 'Ethereum gas fees drop to 6-month low, enabling micro-lending growth', link: '#' },
         ]);
       } finally {
         setLoading(false);
@@ -40,8 +33,6 @@ export const NewsTicker: React.FC = () => {
     };
 
     fetchNews();
-    
-    // Refresh every 5 minutes
     const interval = setInterval(fetchNews, 300000);
     return () => clearInterval(interval);
   }, []);

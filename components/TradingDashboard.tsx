@@ -187,7 +187,7 @@ export const TradingDashboard: React.FC<Props> = ({ user, onTrade }) => {
   const localBuyingPower = user.balance / localToUsdRate;
 
   return (
-    <div className="flex flex-col md:flex-row min-h-[calc(100dvh-56px)] md:min-h-[calc(100vh-64px)] overflow-hidden">
+    <div className="flex flex-col md:flex-row min-h-[calc(100dvh-56px)] md:min-h-[calc(100dvh-64px)] overflow-hidden">
       
       {/* LEFT: Main Chart Area */}
       <div className="flex-1 flex flex-col overflow-y-auto custom-scrollbar border-r border-zinc-900 bg-[#050505]">
